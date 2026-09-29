@@ -166,51 +166,54 @@ t('解析：重复标签去重', () => {
   eq(r[0].labels, ['脚本']);
 });
 
-// ---- Task 4 ----
-t('收尾总结完整格式', () => {
+// ---- 今日收尾（结构化条目 + 选择复制） ----
+t('收尾条目：今天完成的任务及其今天完成的子任务；昨天完成的不计；done/time 字段', () => {
   const T = new Date(2026, 7, 26, 10, 0).getTime();
+  const Y = new Date(2026, 7, 25, 10, 0).getTime();
   const tasks = [
-    mkTask('done', 'MySQL 压测', { subtasks: [
-      { id: '1', text: '建表造数', done: true, doneAt: T }, { id: '2', text: '跑压测', done: true, doneAt: T }] }),
-    mkTask('done', '监控脚本'),
-    mkTask('inbox', '整理监控结论'),
-    mkTask('doing', 'Hermes 排查')
+    mkTask('done', 'MySQL 压测', { completedAt: T, timeBlocks: [14, 9], focusMsToday: 83 * 60000, subtasks: [   // 时间块乱序→排序；聚焦时长并列
+      { id: '1', text: '建表造数', done: true, doneAt: T },
+      { id: '2', text: '旧子项', done: true, doneAt: Y }] }),   // 昨天勾选的子任务不计
+    mkTask('done', '监控脚本', { completedAt: T }),
+    mkTask('done', '昨天完成的', { completedAt: Y }),   // 昨天完成的任务整个不计
+    mkTask('inbox', '整理监控结论', { focusMsToday: 20 * 60000, subtasks: [{ id: '3', text: '汇总数据', done: true, doneAt: T }] })
   ];
-  eq(core.buildDailySummary(tasks, 4980000, '2026-08-26'),
-`2026-08-26
-聚焦总时长：1h 23min
-
-完成 2 项
-遗留 1 项
-正在处理 1 项
-
-今天完成：
-MySQL 压测
-    建表造数
-    跑压测
-监控脚本
-
-遗留：
-整理监控结论
-
-正在处理：
-Hermes 排查`);
+  eq(core.buildWrapupItems(tasks, '2026-08-26'), [
+    { taskId: tasks[0].id, text: 'MySQL 压测', subs: [{ subId: '1', text: '建表造数' }], done: true, time: '9、14点 · 1h 23min' },
+    { taskId: tasks[1].id, text: '监控脚本', subs: [], done: true, time: '' },
+    { taskId: tasks[3].id, text: '整理监控结论', subs: [{ subId: '3', text: '汇总数据' }], done: false, time: '20min' }
+  ]);
 });
-t('收尾总结：空节省略、无小时段时长', () => {
-  const tasks = [mkTask('done', 'A'), mkTask('inbox', 'B')];
-  eq(core.buildDailySummary(tasks, 1200000, '2026-08-26'),
-`2026-08-26
-聚焦总时长：20min
-
-完成 1 项
-遗留 1 项
-正在处理 0 项
-
-今天完成：
-A
-
-遗留：
-B`);
+t('收尾条目：未完成任务只看今天完成的子任务；无时间块仅显聚焦时长', () => {
+  const T = new Date(2026, 7, 26, 10, 0).getTime();
+  const Y = new Date(2026, 7, 25, 10, 0).getTime();
+  const tasks = [
+    mkTask('doing', '排查', { timeBlocks: [15], subtasks: [
+      { id: '1', text: '昨天下项', done: true, doneAt: Y },   // 不计
+      { id: '2', text: '今天下项', done: true, doneAt: T }] }),
+    mkTask('inbox', '空任务')
+  ];
+  const items = core.buildWrapupItems(tasks, '2026-08-26');
+  eq(items.length, 1);
+  eq(items[0].subs, [{ subId: '2', text: '今天下项' }]);
+  eq(items[0].done, false);
+  eq(items[0].time, '15点');
+  eq(core.buildWrapupItems([], '2026-08-26'), []);
+});
+t('收尾复制：任务 ：子1；子2；临时改名生效；无选中子任务只出任务名；done/time 不进复制', () => {
+  const items = [
+    { taskId: 'a', text: '任务1', done: true, time: '9点', subs: [{ subId: 's1', text: '子1' }, { subId: 's2', text: '子2' }] },
+    { taskId: 'b', text: '任务3', done: true, time: '', subs: [] },
+    { taskId: 'c', text: '任务2', done: false, time: '10、14点', subs: [{ subId: 's3', text: '子3' }] }
+  ];
+  const sel = new Set(['a', 'a/s1', 'a/s2', 'b']);
+  eq(core.formatWrapupText(items, { 'a/s2': '子任务2改' }, sel),
+    '任务1 ：子1；子任务2改\n任务3');
+});
+t('收尾复制：任务未选但有选中子任务 → 任务名 ：选中项；全不选为空串', () => {
+  const items = [{ taskId: 'c', text: '任务2', subs: [{ subId: 's3', text: '子3' }, { subId: 's4', text: '子4' }] }];
+  eq(core.formatWrapupText(items, {}, new Set(['c/s4'])), '任务2 ：子4');
+  eq(core.formatWrapupText(items, {}, new Set()), '');
 });
 t('checkMinLine：focus 型按当日聚焦达成', () => {
   eq(core.checkMinLine(mkTask('doing', 'A', { minLine: { type: 'focus', minutes: 30 }, focusMsToday: 1800000 })).minLineMet, true);
@@ -297,20 +300,25 @@ t('layoutTimeline：区间映射、边界钳制与丢弃零宽', () => {
   eq(core.layoutTimeline([{start: base + 23*3600000, end: base + 23.5*3600000}], base, 9, 22), []);   // 完全在 22 点后丢弃
 });
 
-// ---- 批次11：收尾总结部分完成区块 ----
-t('buildDailySummary：部分完成=当天有完成子事项（昨天勾选的不算）', () => {
-  const T = new Date(2026, 7, 26, 10, 0).getTime();
-  const Y = new Date(2026, 7, 25, 10, 0).getTime();
-  const tasks = [
-    mkTask('done', 'A'),
-    mkTask('inbox', 'B', { subtasks: [{id:'1',text:'子1',done:true,doneAt:T},{id:'2',text:'子2',done:false}] }),
-    mkTask('doing', 'C', { subtasks: [{id:'3',text:'子3',done:true,doneAt:T}] }),
-    mkTask('inbox', 'D', { subtasks: [{id:'4',text:'旧的',done:true,doneAt:Y}] }),   // 昨天勾选→不计入
-    mkTask('inbox', 'E')
-  ];
-  const s = core.buildDailySummary(tasks, 0, '2026-08-26');
-  if (!s.includes('\n部分完成：\nB\n    子1\nC\n    子3\n\n遗留：')) throw new Error('partial block wrong: ' + s);   // 区块后直接接遗留区，D/E 只在遗留
-  if (s.includes('旧的')) throw new Error('昨天勾选的子任务不应出现');
+// ---- 今日收尾：选择联动 ----
+t('收尾选择：点任务=全选、再点全取消；任一子任务选中任务即勾上', () => {
+  const items = [{ taskId: 'a', text: 'A', subs: [{ subId: 's1', text: '1' }, { subId: 's2', text: '2' }] }];
+  let sel = core.toggleWrapupKey(items, new Set(), 'a');
+  eq([...sel].sort(), ['a', 'a/s1', 'a/s2']);
+  sel = core.toggleWrapupKey(items, sel, 'a');
+  eq([...sel], []);
+  sel = core.toggleWrapupKey(items, sel, 'a/s1');
+  eq([...sel].sort(), ['a', 'a/s1']);   // 新语义：一个子任务选中→任务即勾上
+  sel = core.toggleWrapupKey(items, sel, 'a/s2');
+  eq([...sel].sort(), ['a', 'a/s1', 'a/s2']);
+});
+t('收尾选择：取消子任务后仍有其他选中则任务保持；最后一个取消才去掉任务勾', () => {
+  const items = [{ taskId: 'a', text: 'A', subs: [{ subId: 's1', text: '1' }, { subId: 's2', text: '2' }] }];
+  let sel = new Set(['a', 'a/s1', 'a/s2']);
+  sel = core.toggleWrapupKey(items, sel, 'a/s1');
+  eq([...sel].sort(), ['a', 'a/s2']);   // s2 仍选→任务保持勾选
+  sel = core.toggleWrapupKey(items, sel, 'a/s2');
+  eq([...sel], []);   // 子任务全取消→任务勾选去掉
 });
 
 // ---- 批次12：休息提醒轮次累计 ----

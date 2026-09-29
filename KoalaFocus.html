@@ -297,6 +297,24 @@ body.focusing .task-card.focused { filter: none; opacity: 1; pointer-events: aut
 .heat-legend i { width: 11px; height: 11px; border-radius: 2.5px; display: inline-block; }
 /* 批次24：复合标签 chip（虚线边框区分，排在普通标签前） */
 .chip.composite { border-style: dashed; }
+/* 今日收尾改造：结构化列表 + 点选高亮 + 临时改名（选中=浅底+✓圆点，任务卡加强调边框；子任务胶囊高亮） */
+.wrapup-hint { margin: -4px 0 10px; font-size: 12px; color: var(--text-2); }
+#modal-summary .modal { display: flex; flex-direction: column; overflow: hidden; }
+#wrapup-list { flex: 1; overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 2px 2px 4px; }
+.wrapup-empty { color: var(--text-2); font-size: 14px; text-align: center; padding: 28px 0; margin: 0; }
+.wrapup-item { border: 1px solid var(--card-border); border-radius: 12px; background: var(--card); transition: border-color .15s, background .15s; }
+.wrapup-item.on { border-color: var(--accent); background: var(--accent-weak); }
+.wrapup-task { display: flex; align-items: center; gap: 10px; padding: 9px 12px; cursor: pointer; font-weight: 600; }
+.wrapup-subs { margin: 0 10px 8px 30px; padding-left: 12px; border-left: 2px solid var(--card-border); display: flex; flex-direction: column; gap: 2px; }
+.wrapup-sub { display: flex; align-items: center; gap: 8px; padding: 4px 8px; margin: 0 -8px; border-radius: 8px; cursor: pointer; font-size: 14px; color: var(--text-2); transition: background .15s, color .15s; }
+.wrapup-sub:hover { background: var(--accent-weak); }
+.wrapup-sub.on { color: var(--text); background: var(--accent-weak); }
+.wrapup-dot { flex: none; width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--card-border); display: flex; align-items: center; justify-content: center; font-size: 11px; line-height: 1; color: transparent; transition: background .15s, border-color .15s; }
+.wrapup-task.on .wrapup-dot, .wrapup-sub.on .wrapup-dot { background: var(--accent); border-color: var(--accent); color: #fff; }
+.wrapup-name { flex: 1; min-width: 0; }
+.wrapup-task .wrapup-name.done { color: var(--accent); }   /* 今日全部完成的任务名标蓝，区别于部分完成 */
+.wrapup-time { margin-left: 8px; font-size: 12px; font-weight: 400; color: var(--text-2); white-space: nowrap; }   /* 今日时间块，仅展示不复制 */
+.wrapup-edit { flex: 1; min-width: 0; font: inherit; color: inherit; background: transparent; border: none; border-bottom: 1px solid var(--accent); outline: none; padding: 0; font-family: inherit; }
 </style>
 </head>
 <body>
@@ -461,12 +479,17 @@ body.focusing .task-card.focused { filter: none; opacity: 1; pointer-events: aut
   </div>
 </div>
 <div class="modal-backdrop" id="modal-summary">
-  <div class="modal" style="max-width:560px">
+  <div class="modal" style="max-width:600px">
     <h3>今日收尾</h3>
-    <pre id="summary-pre" style="white-space:pre-wrap;font-family:inherit;font-size:14px;line-height:1.7;background:var(--bg);padding:14px;border-radius:10px"></pre>
+    <p class="wrapup-hint">点行选中 · 双击名称可临时改名（不影响任务本身）</p>
+    <div id="wrapup-list"></div>
     <div class="modal-actions">
+      <button class="btn" id="btn-wrapup-add">新增</button>
+      <button class="btn" id="btn-wrapup-all">全选</button>
+      <button class="btn" id="btn-wrapup-none">全不选</button>
+      <span style="flex:1"></span>
       <button class="btn" id="btn-summary-close">关闭</button>
-      <button class="btn primary" id="btn-summary-copy">一键复制</button>
+      <button class="btn primary" id="btn-summary-copy">复制</button>
     </div>
   </div>
 </div>
@@ -677,29 +700,54 @@ function parseBulkText(text) {
   return out;
 }
 
-function buildDailySummary(tasks, todayFocusMs, dateStr) {
-  const done = tasks.filter(t => t.zone === 'done');
-  const leftover = tasks.filter(t => t.zone === 'inbox');
-  const doing = tasks.filter(t => t.zone === 'doing');
-  let s = dateStr + '\n聚焦总时长：' + formatDuration(todayFocusMs) + '\n\n';
-  s += '完成 ' + done.length + ' 项\n';
-  s += '遗留 ' + leftover.length + ' 项\n';
-  s += '正在处理 ' + doing.length + ' 项\n';
-  const subToday = t => (t.subtasks || []).filter(x => x.done && x.doneAt && todayStr(x.doneAt) === dateStr);   // 批次17：仅当天勾选的子事项
-  if (done.length) {
-    s += '\n今天完成：\n' + done.map(t =>
-      t.text + subToday(t).map(x => '\n    ' + x.text).join('')
-    ).join('\n') + '\n';   // 批次12：任务名前不加符号，子任务仅缩进
+function buildWrapupItems(tasks, dateStr) {   // 今日收尾条目：今天完成的任务（含其今天完成的子任务）+ 未完成但今天有完成子任务的任务；done=今日全部完成（蓝色名）；time=今日时间块（仅展示不复制）
+  const subToday = t => (t.subtasks || []).filter(x => x.done && x.doneAt && todayStr(x.doneAt) === dateStr);
+  const items = [];
+  for (const t of tasks) {
+    const doneToday = t.zone === 'done' && t.completedAt && todayStr(t.completedAt) === dateStr;
+    if (doneToday || (t.zone !== 'done' && subToday(t).length)) {
+      const hours = Array.isArray(t.timeBlocks) ? t.timeBlocks.slice().sort((a, b) => a - b) : [];
+      const parts = [];   // 灰字时间注记：今日时间块（计划）+ 今日聚焦时长（实际），有则并列，均不进复制
+      if (hours.length) parts.push(hours.join('、') + '点');
+      if (t.focusMsToday > 0) parts.push(formatDuration(t.focusMsToday));
+      items.push({ taskId: t.id, text: t.text, subs: subToday(t).map(s => ({ subId: s.id, text: s.text })),
+        done: doneToday, time: parts.join(' · ') });
+    }
   }
-  const partial = tasks.filter(t => t.zone !== 'done' && subToday(t).length);   // 批次11/17：未完成且当天有完成子任务
-  if (partial.length) {
-    s += '\n部分完成：\n' + partial.map(t =>
-      t.text + subToday(t).map(x => '\n    ' + x.text).join('')
-    ).join('\n') + '\n';
+  return items;
+}
+function formatWrapupText(items, names, selected) {   // 复制文本：任务名 ：子任务A；子任务B（names 为弹窗内临时改名，key 同 selected）
+  const lines = [];
+  for (const it of items) {
+    const subNames = it.subs
+      .filter(s => selected.has(it.taskId + '/' + s.subId))
+      .map(s => names[it.taskId + '/' + s.subId] || s.text);
+    if (selected.has(it.taskId) || subNames.length)
+      lines.push(subNames.length ? (names[it.taskId] || it.text) + ' ：' + subNames.join('；') : (names[it.taskId] || it.text));
   }
-  if (leftover.length) s += '\n遗留：\n' + leftover.map(t => t.text).join('\n') + '\n';
-  if (doing.length) s += '\n正在处理：\n' + doing.map(t => t.text).join('\n') + '\n';
-  return s.replace(/\n+$/, '');
+  return lines.join('\n');
+}
+function toggleWrapupKey(items, selected, key) {   // 任务勾选=任一子任务选中即勾上，全部取消才去掉；点任务行=整组全选/全取消
+  const next = new Set(selected);
+  const item = items.find(it => it.taskId === key);
+  if (item) {
+    const all = [item.taskId].concat(item.subs.map(s => item.taskId + '/' + s.subId));
+    const any = next.has(item.taskId);
+    all.forEach(k => any ? next.delete(k) : next.add(k));
+    return next;
+  }
+  for (const it of items) {
+    if (!it.subs.some(s => it.taskId + '/' + s.subId === key)) continue;
+    if (next.has(key)) {
+      next.delete(key);
+      if (!it.subs.some(s => next.has(it.taskId + '/' + s.subId))) next.delete(it.taskId);   // 再无选中子任务才去掉任务勾
+    } else {
+      next.add(key);
+      next.add(it.taskId);   // 只要有一个子任务选中，任务就勾上
+    }
+    return next;
+  }
+  return next;
 }
 
 function checkMinLine(task) {
@@ -863,7 +911,7 @@ function heatLevel(ms, maxMs) {   // 批次24：热力图色阶——0=无记录
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { deepClone, todayStr, formatDuration, genId, computeProgress, defaultState, rollover, formatTasksAsText, parseBulkText, buildDailySummary, checkMinLine, settleFocusSession, editTodayFocusSegment, labelPriorityOf, layoutTimeline, buildStatsDays, labelFocusTotals, visibleSubs, dayGap, workdayGap, taskAgeDays, taskStaleDays, expandFilterGroups, heatLevel };
+  module.exports = { deepClone, todayStr, formatDuration, genId, computeProgress, defaultState, rollover, formatTasksAsText, parseBulkText, buildWrapupItems, formatWrapupText, toggleWrapupKey, checkMinLine, settleFocusSession, editTodayFocusSegment, labelPriorityOf, layoutTimeline, buildStatsDays, labelFocusTotals, visibleSubs, dayGap, workdayGap, taskAgeDays, taskStaleDays, expandFilterGroups, heatLevel };
 }
 /* PURE CORE END */
 
@@ -2766,6 +2814,9 @@ document.getElementById('btn-composite-add').addEventListener('click', () => {
 
 /* ============ 批次23：更新日志 ============ */
 const CHANGELOG = [   // 批次23：新→旧；以后每次 push 前在此追加最新改动并经确认
+  { date: '2026-09-29', items: [
+    '今日收尾改版：只列今日完成的任务与子任务（层级展示、全部完成的任务名标蓝、灰字标注今日时间块与聚焦时长），点行勾选、双击临时改名、可临时新增条目、全选/全不选，按「任务 ：子任务1；子任务2」一键复制写每日总结'
+  ] },
   { date: '2026-09-15', items: [
     '修复：每日固定事项自动生成的任务，子任务勾选、📌置顶、✕删除、点文字修改全部不生效的问题（历史坏数据打开页面时自动补齐修复）',
     '聚焦入口收敛：◉ 按钮与 F 快捷键只在「正在处理」区域可用，Inbox 卡片不再显示聚焦按钮',
@@ -2865,16 +2916,139 @@ document.getElementById('set-fontsize').addEventListener('change', e => {
 });
 
 /* ============ Task 18: 今日收尾与全局快捷键 ============ */
-document.getElementById('btn-summary').addEventListener('click', () => {
-  document.getElementById('summary-pre').textContent =
-    buildDailySummary(state.tasks, state.todayFocusMs, todayStr(Date.now()));
+let wrapupItems = [];             // 当前弹窗条目（打开时构建，见 buildWrapupItems）
+let wrapupSelected = new Set();   // 选中 key：任务 id 或 任务id/子任务id
+const wrapupNames = {};           // 临时改名（key 同上）——仅存内存，不动真实任务、不落 localStorage
+function allWrapupKeys() {
+  return wrapupItems.flatMap(it => [it.taskId].concat(it.subs.map(s => it.taskId + '/' + s.subId)));
+}
+function openSummary() {
+  wrapupItems = buildWrapupItems(state.tasks, todayStr(Date.now()));
+  for (const k of Object.keys(wrapupNames)) delete wrapupNames[k];   // 每次打开重置临时改名
+  wrapupSelected = new Set(allWrapupKeys());   // 默认全选
+  renderWrapup();
   document.getElementById('modal-summary').classList.add('show');
-});
+}
+function renderWrapup() {
+  const box = document.getElementById('wrapup-list');
+  box.innerHTML = '';
+  if (!wrapupItems.length) {
+    const p = document.createElement('p');
+    p.className = 'wrapup-empty';
+    p.textContent = '今天还没有完成的任务或子任务';
+    box.appendChild(p);
+    return;
+  }
+  for (const it of wrapupItems) {
+    const card = document.createElement('div');
+    card.className = 'wrapup-item' + (wrapupSelected.has(it.taskId) ? ' on' : '');
+    card.appendChild(wrapupRow(it.taskId, wrapupNames[it.taskId] || it.text, 'wrapup-task', wrapupSelected.has(it.taskId), it));
+    if (it.subs.length) {
+      const subs = document.createElement('div');
+      subs.className = 'wrapup-subs';
+      for (const s of it.subs) {
+        const key = it.taskId + '/' + s.subId;
+        subs.appendChild(wrapupRow(key, wrapupNames[key] || s.text, 'wrapup-sub', wrapupSelected.has(key)));
+      }
+      card.appendChild(subs);
+    }
+    box.appendChild(card);
+  }
+}
+function wrapupRow(key, text, cls, on, item) {
+  const row = document.createElement('div');
+  row.className = cls + (on ? ' on' : '');
+  row.dataset.key = key;
+  const dot = document.createElement('span');
+  dot.className = 'wrapup-dot';
+  dot.textContent = '✓';
+  const name = document.createElement('span');
+  name.className = 'wrapup-name' + (item && item.done ? ' done' : '');
+  name.dataset.key = key;
+  name.textContent = text;   // textContent 防 XSS，不用 innerHTML
+  name.title = '双击临时改名（不会改动任务本身）';
+  row.appendChild(dot);
+  row.appendChild(name);
+  if (item && item.time) {   // 今日时间块灰字标注（仅任务行；不进复制）
+    const tm = document.createElement('span');
+    tm.className = 'wrapup-time';
+    tm.textContent = item.time;
+    row.appendChild(tm);
+  }
+  return row;
+}
+function startWrapupEdit(nameEl) {   // 双击就地临时改名：Enter/失焦保存、Esc 取消；只写 wrapupNames，关窗即还原
+  if (!nameEl || nameEl.parentElement.querySelector('.wrapup-edit')) return;   // 已在编辑中
+  const key = nameEl.dataset.key;
+  const input = document.createElement('input');
+  input.className = 'wrapup-edit';
+  input.value = nameEl.textContent;
+  nameEl.replaceWith(input);
+  input.focus();
+  input.select();
+  let done = false;
+  const commit = save => {
+    if (done) return; done = true;
+    const v = input.value.trim();
+    const item = wrapupItems.find(it => it.taskId === key);
+    if (save && v) wrapupNames[key] = v;
+    else if (save && !v && item && item.tmp) {   // 临时新增条目清空提交=删除该行
+      wrapupItems = wrapupItems.filter(it => it !== item);
+      wrapupSelected.delete(key);
+    }
+    renderWrapup();
+  };
+  input.addEventListener('keydown', e => {
+    e.stopPropagation();   // 别让 Esc 关弹窗、Enter 触发全局快捷键
+    if (e.key === 'Enter') commit(true);
+    else if (e.key === 'Escape') commit(false);
+  });
+  input.addEventListener('click', e => e.stopPropagation());   // 点输入框不切换选中
+  input.addEventListener('blur', () => commit(true));
+}
+document.getElementById('btn-summary').addEventListener('click', openSummary);
 document.getElementById('btn-summary-close').addEventListener('click', () =>
   document.getElementById('modal-summary').classList.remove('show'));
-document.getElementById('btn-summary-copy').addEventListener('click', () =>
-  copyText(document.getElementById('summary-pre').textContent)
-    .then(ok => showToast(ok ? '已复制收尾总结' : '复制失败')));
+let wrapupClickSnapshot = null;   // 单击前的选中快照：双击编辑时精确还原（部分选中下切两次≠原样，不能靠再 toggle）
+document.getElementById('wrapup-list').addEventListener('click', e => {
+  if (e.detail > 1) return;   // 双击的第二击不切换（dblclick 里用快照还原第一击）
+  const row = e.target.closest('.wrapup-task, .wrapup-sub');
+  if (row) {
+    wrapupClickSnapshot = wrapupSelected;
+    wrapupSelected = toggleWrapupKey(wrapupItems, wrapupSelected, row.dataset.key);
+    renderWrapup();
+  }
+});
+document.getElementById('wrapup-list').addEventListener('dblclick', e => {
+  const nameEl = e.target.closest('.wrapup-name');
+  if (!nameEl) return;
+  if (wrapupClickSnapshot) wrapupSelected = wrapupClickSnapshot;   // 还原双击前那次单击，保证"双击=只编辑不改选中"
+  wrapupClickSnapshot = null;
+  renderWrapup();   // 重建后原 nameEl 已脱离文档，按 key 重查新节点进入编辑
+  const fresh = document.querySelector('.wrapup-name[data-key="' + nameEl.dataset.key + '"]');
+  if (fresh) startWrapupEdit(fresh);
+});
+document.getElementById('btn-wrapup-add').addEventListener('click', () => {   // 临时补一条：仅本弹窗内有效，不落库、重开即消失
+  const id = 'tmp:' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  wrapupItems.push({ taskId: id, text: '新增条目', subs: [], done: false, time: '', tmp: true });
+  wrapupSelected.add(id);   // 默认选中，直接进复制
+  renderWrapup();
+  const nameEl = document.querySelector('.wrapup-name[data-key="' + id + '"]');
+  if (nameEl) startWrapupEdit(nameEl);   // 立即进入改名，输入即所得；清空提交即删除
+});
+document.getElementById('btn-wrapup-all').addEventListener('click', () => {
+  wrapupSelected = new Set(allWrapupKeys());
+  renderWrapup();
+});
+document.getElementById('btn-wrapup-none').addEventListener('click', () => {
+  wrapupSelected = new Set();
+  renderWrapup();
+});
+document.getElementById('btn-summary-copy').addEventListener('click', () => {
+  const txt = formatWrapupText(wrapupItems, wrapupNames, wrapupSelected);
+  if (!txt) { showToast('请先选中要复制的内容'); return; }
+  copyText(txt).then(ok => showToast(ok ? '已复制收尾总结' : '复制失败'));
+});
 
 window.addEventListener('keydown', e => {
   const inField = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable;
