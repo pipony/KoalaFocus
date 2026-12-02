@@ -32,6 +32,7 @@ body {
 header.topbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 #date-label { font-size: 17px; font-weight: 600; margin-right: auto; }
 .focus-total { font-variant-numeric: tabular-nums; color: var(--accent); font-weight: 600; cursor: pointer; }   /* 批次25：点击打开时间块规划与聚焦时间轴 */
+.focus-cycle { font-variant-numeric: tabular-nums; color: #F59E0B; font-weight: 600; cursor: pointer; }   /* 批次28：本轮已专注（自上次休息累计），点击弹窗可清零重新累计 */
 .progress-wrap { width: 100%; display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .progress-track { flex: 1; height: 8px; border-radius: 4px; background: var(--card-border); overflow: hidden; }
 #progress-bar { height: 100%; width: 0; background: var(--accent); border-radius: 4px; transition: width .25s, background .25s; }
@@ -114,6 +115,7 @@ section.zone { margin-bottom: 18px; }
 .modal .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 body.focusing .blurable { filter: blur(7px); opacity: .55; pointer-events: none; }
 body.focusing .task-card.focused { filter: none; opacity: 1; pointer-events: auto; }
+body.focusing header.topbar > * { filter: blur(7px); opacity: .55; pointer-events: none; }   /* 批次28：聚焦时顶栏整体模糊（含 🔥 已专注，聚焦中不看时长；退出聚焦后可点开清零） */
 /* Task 7+ 追加样式在此之后 */
 .card-actions { display: flex; gap: 2px; opacity: 0; transition: opacity .15s; }
 .task-card:hover .card-actions, .task-card.focused .card-actions { opacity: 1; }
@@ -134,6 +136,8 @@ body.focusing .task-card.focused { filter: none; opacity: 1; pointer-events: aut
 @keyframes subFlash { 0% { background: var(--accent-weak); box-shadow: 0 0 0 2px var(--accent-weak); } 100% { background: transparent; box-shadow: none; } }
 .hist-day-toggle { cursor: pointer; user-select: none; }
 .hist-day-toggle:hover { color: var(--accent); }
+.zone-toggle { cursor: pointer; user-select: none; }   /* 批次29：点「正在处理」「Inbox」标题 → 该区全部展开/折叠 */
+.zone-toggle:hover { color: var(--accent); }
 .label-picker { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .expand-btn { font-size: 12px; }
 .drop-hint { outline: 2px dashed var(--accent); outline-offset: 2px; border-radius: 12px; }
@@ -323,6 +327,7 @@ body.focusing .task-card.focused { filter: none; opacity: 1; pointer-events: aut
     <span id="brand">🐨 KoalaFocus</span>
     <span id="date-label"></span>
     <span class="focus-total" title="点击查看时间块规划与今日聚焦时间轴">⏱ 今日聚焦 <span id="focus-total">0min</span></span>
+    <span class="focus-cycle" title="自上次休息以来累计的专注时长，点击可清零重新累计">🔥 已专注 <span id="cycle-total">0min</span></span>
     <button class="btn" id="btn-theme" title="切换主题">🌓</button>
     <button class="btn" id="btn-summary">今日收尾</button>
     <button class="btn" id="btn-export">导出/导入</button>
@@ -343,11 +348,11 @@ body.focusing .task-card.focused { filter: none; opacity: 1; pointer-events: aut
   </div>
   <section id="view-today">
     <section class="zone" id="zone-doing-wrap">
-      <div class="zone-head"><h2>正在处理</h2><span class="count" id="count-doing"></span><button class="btn zone-copy" id="copy-doing">复制</button></div>
+      <div class="zone-head"><h2 class="zone-toggle" id="zone-title-doing" title="点击全部展开/折叠本区事项">正在处理</h2><span class="count" id="count-doing"></span><button class="btn zone-copy" id="copy-doing">复制</button></div>
       <div id="zone-doing"></div>
     </section>
     <section class="zone" id="zone-inbox-wrap">
-      <div class="zone-head"><h2>Inbox</h2><span class="count" id="count-inbox"></span><button class="btn" id="btn-sort-inbox" title="按标签优先级排序（优先级在设置页配置）">⇅ 标签排序</button><button class="btn zone-copy" id="copy-inbox">复制</button></div>
+      <div class="zone-head"><h2 class="zone-toggle" id="zone-title-inbox" title="点击全部展开/折叠本区事项">Inbox</h2><span class="count" id="count-inbox"></span><button class="btn" id="btn-sort-inbox" title="按标签优先级排序（优先级在设置页配置）">⇅ 标签排序</button><button class="btn zone-copy" id="copy-inbox">复制</button></div>
       <div id="zone-inbox"></div>
       <div class="add-row" style="margin-top:8px">
         <input id="input-add" type="text" placeholder="添加今日事项，回车进 Inbox">
@@ -567,6 +572,27 @@ body.focusing .task-card.focused { filter: none; opacity: 1; pointer-events: aut
     <div id="fl-list"></div>
     <p style="color:var(--text-2);font-size:12px;margin-top:10px">忘记取消聚焦导致的虚增时段，可在此修改起止时间或删除；今日总时长、任务累计与最低完成线会同步修正。</p>
     <div class="modal-actions"><button class="btn primary" id="btn-fl-close">关闭</button></div>
+  </div>
+</div>
+<div class="modal-backdrop" id="modal-cycle">   <!-- 批次28：本轮已专注清零确认 -->
+  <div class="modal" style="text-align:center">
+    <h3>当前已专注 <span id="cycle-now" style="color:#F59E0B">0min</span></h3>
+    <p style="color:var(--text-2);font-size:13px">自上次休息以来累计的专注时长。若中途自己离开休息过，可清零重新累计——只重置本计数与休息提醒阈值，今日总聚焦、时间轴与任务累计均不受影响。</p>
+    <div class="modal-actions" style="justify-content:center">
+      <button class="btn" id="btn-cycle-cancel">取消</button>
+      <button class="btn danger" id="btn-cycle-clear">一键清空</button>
+    </div>
+  </div>
+</div>
+<div class="modal-backdrop" id="modal-quick-add">   <!-- 批次28：聚焦中快捷添加任务（不打断聚焦，直接入 Inbox） -->
+  <div class="modal" style="max-width:420px">
+    <h3>快捷添加任务</h3>
+    <div class="add-row">
+      <input id="quick-add-input" type="text" placeholder="任务名，回车添加到 Inbox">
+      <button class="btn primary" id="btn-quick-add-ok">添加</button>
+    </div>
+    <p style="color:var(--text-2);font-size:12px;margin-top:10px">不打断当前聚焦，任务直接进入 Inbox。</p>
+    <div class="modal-actions"><button class="btn" id="btn-quick-add-close">关闭</button></div>
   </div>
 </div>
 <div class="modal-backdrop" id="modal-changelog">   <!-- 批次23：更新日志（点左上角品牌名打开） -->
@@ -984,6 +1010,7 @@ function renderTopbar() {
     '<span class="date-num">' + d.getDate() + '</span><span class="date-unit">日</span>' +
     '<span class="date-week">周' + WEEK[d.getDay()] + '</span>';
   document.getElementById('focus-total').textContent = formatDuration(state.todayFocusMs);
+  updateCycleTotal();   // 批次28：本轮已专注（自上次休息累计）
   const p = computeProgress(state.tasks);
   const bar = document.getElementById('progress-bar');   // 批次10：进度分档配色——<50% 品牌蓝 / ≥50% 琥珀 / 100% 绿
   bar.style.width = p.pct + '%';
@@ -1080,7 +1107,7 @@ function urlHrefOf(text) {   // 批次5：整体是网址 → 返回 href；否�
   return /^https?:/i.test(s) ? s : 'https://' + s;
 }
 
-function buildTaskCard(task) {
+function buildTaskCard(task, readOnly) {
   const card = document.createElement('div');
   const nowMs = Date.now();   // 批次22：存在天数（≥1天才显示；完成定格）与距上次操作天数（未完成且≥1天才显示）
   const ageDays = taskAgeDays(task, nowMs);
@@ -1117,7 +1144,7 @@ function buildTaskCard(task) {
           '</span>' : '') +   // 批次22：存在天数，距上次操作以括号内嵌其后（≥3天红色）
         (task.remindAt && !task.reminded ? '<span class="remind-badge" title="提醒时间">⏰ ' + fmtTimeHM(task.remindAt) + '</span>' : '') +
       '</span>' +
-      (task.subtasks && task.subtasks.length
+      (!readOnly || (task.subtasks && task.subtasks.length) || task.note   // 批次29：今日卡片一律可展开（无子任务也能展开去添加）；归档只读卡仅有内容（子任务/备注）才给箭头
         ? '<button class="icon-btn expand-btn" data-action="expand" title="子任务">' +
           (expandedIds.has(task.id) ? '▾' : '▸') + '</button>' : '') +
       '<span class="card-actions">' +
@@ -1509,7 +1536,7 @@ function renderHistory() {
       copyText(tasks.map(x => x.text).join('\n')).then(ok => showToast(ok ? '已复制 ' + tasks.length + ' 个任务名' : '复制失败')));
     if (collapsedHistoryDays.has(day.date)) { box.appendChild(sec); return; }   // 批次15：折叠日只留头部
     tasks.forEach(t => {
-      const card = buildTaskCard(t);   // zone 为 done → done-item 样式
+      const card = buildTaskCard(t, true);   // zone 为 done → done-item 样式；批次29：readOnly=归档只读，无内容不显示展开箭头
       card.draggable = false;   // 批次7：历史页未接拖拽，关掉以允许选中复制文字
       const actions = card.querySelector('.card-actions');
       actions.innerHTML =
@@ -1746,15 +1773,17 @@ function applyFocusUi() {
         b.addEventListener('click', () => toggleDeepFocus(row.dataset.sid));
         row.insertBefore(b, row.querySelector('.sub-pin, .sub-del'));
       });
-      // 聚焦卡片内加计时条与退出按钮
+      // 聚焦卡片内加计时条、快捷添加与退出按钮
       let bar = card.querySelector('.focus-bar');
       if (!bar) {
         bar = document.createElement('div');
         bar.className = 'focus-bar';
         bar.innerHTML = '<span class="focus-clock" style="font-size:26px;font-weight:700;color:var(--accent);font-variant-numeric:tabular-nums"></span>' +
-          '<button class="btn danger" data-action="exitfocus" style="margin-left:auto">取消聚焦</button>';
+          '<button class="btn" data-action="quickadd" style="margin-left:auto" title="快捷添加新任务到 Inbox，不打断聚焦">＋ 添加任务</button>' +   // 批次28：聚焦中工具栏已模糊，就近提供添加入口
+          '<button class="btn danger" data-action="exitfocus">取消聚焦</button>';
         card.appendChild(bar);
         bar.querySelector('[data-action="exitfocus"]').addEventListener('click', exitFocus);
+        bar.querySelector('[data-action="quickadd"]').addEventListener('click', openQuickAdd);
       }
     }
   }
@@ -1783,11 +1812,19 @@ function toggleDeepFocus(sid) {   // 批次25：点同子任务再点一次=退�
   applyDeepFocusUi();
 }
 
+function cycleFocusMsNow() {   // 批次28：本轮累计专注（自上次休息）——含进行中会话的实时时长
+  return (state.cycleFocusMs || 0) + (state.focusSession ? Math.max(0, Date.now() - state.focusSession.startAt) : 0);
+}
+function updateCycleTotal() {
+  document.getElementById('cycle-total').textContent = formatDuration(cycleFocusMsNow());
+}
+
 function focusTick() {
   if (!state.focusSession) return;
   const elapsed = Date.now() - state.focusSession.startAt;
   const shown = state.todayFocusMs + elapsed;   // 今日总聚焦实时含进行中会话
   document.getElementById('focus-total').textContent = formatDuration(shown);
+  updateCycleTotal();   // 批次28：本轮已专注随会话实时刷新
   const mins = Math.floor(elapsed / 60000);   // 批次26：标签页标题显示当前聚焦会话时长（红点右侧，非当日累计）
   if (mins !== focusTitleMin) { focusTitleMin = mins; document.title = '◉ ' + mins + 'min KoalaFocus'; }
   const clock = document.querySelector('.task-card.focused .focus-clock');
@@ -1812,10 +1849,53 @@ function ensureFocusUi() {   // 刷新/重开后恢复聚焦态
 
 function applyBlurTargets() {
   const on = !!state.focusSession;
-  document.querySelectorAll('header.topbar, nav.tabs, .toolbar, .task-card, .zone-head, .add-row')
+  document.querySelectorAll('nav.tabs, .toolbar, .task-card, .zone-head, .add-row')   // 批次28：顶栏改由 CSS 逐项模糊（含 .focus-cycle，聚焦中一并模糊）
     .forEach(el => el.classList.toggle('blurable',
-      on && !el.classList.contains('focused') && !el.closest('.task-card.focused')));   // 批次18：聚焦卡片内部的子任务添加行不置灰、可交互
+      on && !el.classList.contains('focused') && !el.closest('.task-card.focused') && !el.closest('.modal-backdrop')));   // 批次18：聚焦卡片内部的子任务添加行不置灰、可交互；批次29：弹窗内 .add-row 不模糊（快捷添加输入框聚焦中仍可看清可输入）
 }
+
+/* ============ 批次28：本轮已专注清零 + 聚焦中快捷添加任务 ============ */
+document.querySelector('header.topbar .focus-cycle').addEventListener('click', () => {
+  document.getElementById('cycle-now').textContent = formatDuration(cycleFocusMsNow());
+  document.getElementById('modal-cycle').classList.add('show');
+});
+document.getElementById('btn-cycle-cancel').addEventListener('click', () =>
+  document.getElementById('modal-cycle').classList.remove('show'));
+document.getElementById('btn-cycle-clear').addEventListener('click', () => {
+  if (state.focusSession) {   // 聚焦中清零：先把当前会话已计时长结算入账（任务/今日总量/时间轴照常），再为同任务新开一轮计时
+    const tid = state.focusSession.taskId;
+    state = settleFocusSession(state, Date.now()).state;
+    state.focusSession = { taskId: tid, startAt: Date.now() };
+  }
+  state.cycleFocusMs = 0;   // 与 startRest 一致：轮次归零，休息提醒阈值重新累计
+  document.getElementById('modal-cycle').classList.remove('show');
+  save();   // renderAll → applyFocusUi 会重挂聚焦条并归零计时显示
+  showToast('已清空本轮专注，重新累计');
+});
+
+function openQuickAdd() {
+  document.getElementById('modal-quick-add').classList.add('show');
+  const inp = document.getElementById('quick-add-input');
+  inp.value = '';
+  inp.focus();
+}
+function submitQuickAdd() {
+  const inp = document.getElementById('quick-add-input');
+  const text = inp.value.trim();
+  if (!text) { showToast('请输入任务内容'); return; }
+  createTask(text);   // 批次28：直接入 Inbox，不打断当前聚焦
+  document.getElementById('modal-quick-add').classList.remove('show');
+  save();
+  showToast('已添加到 Inbox（聚焦未中断）');
+}
+document.getElementById('btn-quick-add-ok').addEventListener('click', submitQuickAdd);
+document.getElementById('btn-quick-add-close').addEventListener('click', () =>
+  document.getElementById('modal-quick-add').classList.remove('show'));
+document.getElementById('quick-add-input').addEventListener('keydown', e => {
+  e.stopPropagation();   // 别让 Esc 走全局关错弹窗、Enter 触发全局快捷键
+  if (e.key === 'Enter') submitQuickAdd();
+  else if (e.key === 'Escape') document.getElementById('modal-quick-add').classList.remove('show');
+});
 
 /* ============ Task 10: 休息提醒与全屏休息倒计时 ============ */
 function showRestPrompt() {
@@ -1838,6 +1918,7 @@ function restCountdownText(leftMs) {
 function startRest() {
   state.cycleFocusMs = 0;   // 批次12：休息即清零本轮累计，下一轮重新计满阈值
   saveState();
+  updateCycleTotal();   // 批次28：休息清零后立即刷新顶栏本轮已专注
   restEndsAt = Date.now() + state.settings.restMin * 60000;
   document.body.classList.add('resting');
   document.getElementById('rest-overlay').classList.add('show');
@@ -1935,6 +2016,21 @@ document.getElementById('btn-sort-inbox').addEventListener('click', () => {   //
   save();
   showToast('已按标签优先级排序');
 });
+
+/* ============ 批次29：点「正在处理」「Inbox」标题 → 该区全部展开/折叠（有收起则全展开，再点全折叠） ============ */
+function bindZoneTitleToggle(h2Id, zone) {
+  document.getElementById(h2Id).addEventListener('click', () => {
+    const ids = zoneTasks(zone).filter(t => taskMatches(t, searchQuery, activeFilterGroups())).map(t => t.id);   // 只作用当前可见的卡（搜索/标签过滤后），所见即所动
+    if (!ids.length) { showToast('该区域暂无事项'); return; }
+    const expand = ids.some(id => !expandedIds.has(id));
+    ids.forEach(id => expand ? expandedIds.add(id) : expandedIds.delete(id));
+    if (!expand && state.focusSession) expandedIds.add(state.focusSession.taskId);   // 折叠时聚焦中的卡片保持展开，计时与操作不受影响
+    renderAll();
+    showToast(expand ? '已展开 ' + ids.length + ' 个事项' : '已折叠 ' + ids.length + ' 个事项');
+  });
+}
+bindZoneTitleToggle('zone-title-doing', 'doing');
+bindZoneTitleToggle('zone-title-inbox', 'inbox');
 
 function applyParsed(parsed) {
   parsed = parsed.filter(p => p.text && p.text.trim());   // 空文本项跳过：#标签-only 行不建鬼卡（Task 3 评审裁定）
@@ -2814,6 +2910,11 @@ document.getElementById('btn-composite-add').addEventListener('click', () => {
 
 /* ============ 批次23：更新日志 ============ */
 const CHANGELOG = [   // 批次23：新→旧；以后每次 push 前在此追加最新改动并经确认
+  { date: '2026-12-02', items: [
+    '子任务展开交互改版：无子任务的卡片也可展开直接添加子任务；点「正在处理」「Inbox」标题一键展开/折叠该区全部事项（有收起则全展开，再点全折叠；原「全部展开/全部折叠」按钮已移除）',
+    '顶栏新增「🔥 已专注 xx 分钟」：展示自上次休息以来的累计专注时长，实时刷新；点击可一键清零重新累计（适合中途自己离开休息的情况——聚焦中清零会先把已计时长正常入账再重新计轮，今日总聚焦与任务累计不受影响）',
+    '聚焦中的卡片新增「＋ 添加任务」按钮：弹窗快捷添加新任务到 Inbox，不打断当前聚焦'
+  ] },
   { date: '2026-09-29', items: [
     '今日收尾改版：只列今日完成的任务与子任务（层级展示、全部完成的任务名标蓝、灰字标注今日时间块与聚焦时长），点行勾选、双击临时改名、可临时新增条目、全选/全不选，按「任务 ：子任务1；子任务2」一键复制写每日总结'
   ] },
